@@ -1,0 +1,3 @@
+[submodule "valhalla"]
+	path = valhalla
+	url = git@github.com:valhalla/valhalla.git
