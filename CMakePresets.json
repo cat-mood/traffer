@@ -1,0 +1,53 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 15,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "default",
+      "displayName": "Release",
+      "binaryDir": "${sourceDir}/build",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "RelWithDebInfo",
+      "inherits": "default",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "trace-attributes",
+      "displayName": "Python bindings (trace_attributes)",
+      "configurePreset": "default",
+      "targets": ["_valhalla"]
+    },
+    {
+      "name": "data-tools",
+      "displayName": "Data tools (tile building)",
+      "configurePreset": "default",
+      "targets": [
+        "valhalla_build_tiles",
+        "valhalla_build_admins",
+        "valhalla_build_connectivity",
+        "valhalla_add_predicted_traffic",
+        "valhalla_add_elevation",
+        "valhalla_build_landmarks",
+        "valhalla_add_landmarks"
+      ]
+    },
+    {
+      "name": "all",
+      "displayName": "All enabled targets",
+      "configurePreset": "default"
+    }
+  ]
+}
