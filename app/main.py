@@ -138,6 +138,9 @@ async def average_speed(request: Request) -> Any:
             return JSONResponse(status_code=400, content={"error": "radius must be > 0"})
 
         stats = _storage.get_area_speed_stats(lat=lat, lon=lon, radius_m=radius_m)
+        debug_enabled = request.query_params.get("debug", "").lower() == "true"
+        if not debug_enabled:
+            return {"traffic_score_10": stats.get("traffic_score_10")}
         return {
             "center": {"lat": lat, "lon": lon},
             "radius_m": radius_m,
