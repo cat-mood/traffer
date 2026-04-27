@@ -1,0 +1,81 @@
+{
+  "created_at_utc": "2026-04-27T22:13:48.393834+00:00",
+  "labels": {
+    "report_a": "indexed",
+    "report_b": "no-index"
+  },
+  "report_paths": {
+    "report_a": "/Users/t.golubev/programming/traffer/benchmark_results/20260427T215426Z/benchmark_report.json",
+    "report_b": "/Users/t.golubev/programming/traffer/benchmark_results/20260427T215947Z/benchmark_report.json"
+  },
+  "sections": {
+    "upload_track": {
+      "latency_ms": {
+        "min": {
+          "indexed": 92.7487500011921,
+          "no-index": 90.58804099913687,
+          "delta_ms": -2.1607090020552278,
+          "delta_pct": -2.32963678974375
+        },
+        "p50": {
+          "indexed": 126.27556249935878,
+          "no-index": 117.43249999562977,
+          "delta_ms": -8.843062503729016,
+          "delta_pct": -7.0029880118521906
+        },
+        "p95": {
+          "indexed": 175.483350003924,
+          "no-index": 158.4746270556934,
+          "delta_ms": -17.0087229482306,
+          "delta_pct": -9.692499572096308
+        },
+        "max": {
+          "indexed": 1028.1508750049397,
+          "no-index": 478.24608300288673,
+          "delta_ms": -549.904792002053,
+          "delta_pct": -53.48483431475084
+        },
+        "avg": {
+          "indexed": 133.48878478728875,
+          "no-index": 122.69523288587516,
+          "delta_ms": -10.793551901413593,
+          "delta_pct": -8.085736879403663
+        }
+      }
+    },
+    "average_speed": {
+      "latency_ms": {
+        "min": {
+          "indexed": 149.3415000004461,
+          "no-index": 646.9268329965416,
+          "delta_ms": 497.58533299609553,
+          "delta_pct": 333.1862429362295
+        },
+        "p50": {
+          "indexed": 159.67004200501833,
+          "no-index": 676.6310624952894,
+          "delta_ms": 516.961020490271,
+          "delta_pct": 323.768324977345
+        },
+        "p95": {
+          "indexed": 192.63351395202332,
+          "no-index": 806.9297774054575,
+          "delta_ms": 614.2962634534341,
+          "delta_pct": 318.89376404483215
+        },
+        "max": {
+          "indexed": 288.92220799752977,
+          "no-index": 1159.2852080066223,
+          "delta_ms": 870.3630000090925,
+          "delta_pct": 301.24475582594675
+        },
+        "avg": {
+          "indexed": 163.89204995703767,
+          "no-index": 694.2947086882486,
+          "delta_ms": 530.402658731211,
+          "delta_pct": 323.6292784611881
+        }
+      }
+    }
+  }
+}
