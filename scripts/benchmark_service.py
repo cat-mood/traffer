@@ -30,6 +30,8 @@ class BenchConfig:
     radius_m: float
     timeout_seconds: float
     output_dir: Path
+    payloads_file: Path | None
+    db_variant: str
 
 
 def _parse_args() -> argparse.Namespace:
@@ -37,7 +39,7 @@ def _parse_args() -> argparse.Namespace:
         description="E2E benchmark for /upload_track and /average_speed endpoints.",
     )
     parser.add_argument("--base-url", default="http://localhost:8002", help="Service base URL")
-    parser.add_argument("--moscow-geojson", required=True, help="Path to Moscow boundary GeoJSON")
+    parser.add_argument("--moscow-geojson", help="Path to Moscow boundary GeoJSON")
     parser.add_argument("--tracks-count", type=int, default=20, help="How many tracks to generate and upload")
     parser.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
     parser.add_argument(
@@ -74,10 +76,39 @@ def _parse_args() -> argparse.Namespace:
         default=str(_ROOT_DIR / "benchmark_results"),
         help="Directory where generated payloads and report will be saved",
     )
+    parser.add_argument(
+        "--payloads-file",
+        help="Path to existing upload_payloads.json to reuse instead of generating new tracks",
+    )
+    parser.add_argument(
+        "--db-variant",
+        default="indexed",
+        help="Label persisted in benchmark_report.json (for example: indexed or no-index)",
+    )
+    parser.add_argument(
+        "--compare-report-a",
+        help="Path to first benchmark_report.json to compare",
+    )
+    parser.add_argument(
+        "--compare-report-b",
+        help="Path to second benchmark_report.json to compare",
+    )
+    parser.add_argument(
+        "--compare-label-a",
+        default="report_a",
+        help="Display label for --compare-report-a",
+    )
+    parser.add_argument(
+        "--compare-label-b",
+        default="report_b",
+        help="Display label for --compare-report-b",
+    )
     return parser.parse_args()
 
 
 def _validate_args(args: argparse.Namespace) -> BenchConfig:
+    if not args.moscow_geojson:
+        raise ValueError("--moscow-geojson is required for benchmark mode")
     geojson_path = Path(args.moscow_geojson).expanduser().resolve()
     output_dir = Path(args.output_dir).expanduser().resolve()
     base_url = args.base_url.rstrip("/")
@@ -91,6 +122,14 @@ def _validate_args(args: argparse.Namespace) -> BenchConfig:
         raise ValueError("--timeout-seconds must be > 0")
     if not geojson_path.exists():
         raise ValueError(f"--moscow-geojson not found: {geojson_path}")
+    payloads_file: Path | None = None
+    if args.payloads_file:
+        payloads_file = Path(args.payloads_file).expanduser().resolve()
+        if not payloads_file.exists():
+            raise ValueError(f"--payloads-file not found: {payloads_file}")
+    db_variant = args.db_variant.strip()
+    if not db_variant:
+        raise ValueError("--db-variant must not be empty")
     return BenchConfig(
         base_url=base_url,
         moscow_geojson=geojson_path,
@@ -102,6 +141,8 @@ def _validate_args(args: argparse.Namespace) -> BenchConfig:
         radius_m=float(args.radius_m),
         timeout_seconds=float(args.timeout_seconds),
         output_dir=output_dir,
+        payloads_file=payloads_file,
+        db_variant=db_variant,
     )
 
 
@@ -204,6 +245,21 @@ def _generate_track_payloads(config: BenchConfig) -> list[dict[str, Any]]:
         )
         payloads.append(_request_payload_from_track(track))
     return payloads
+
+
+def _load_track_payloads(path: Path) -> list[dict[str, Any]]:
+    with path.open("r", encoding="utf-8") as file:
+        payloads = json.load(file)
+    if not isinstance(payloads, list):
+        raise ValueError(f"Payloads file must contain a JSON array: {path}")
+    normalized: list[dict[str, Any]] = []
+    for item in payloads:
+        if not isinstance(item, dict):
+            raise ValueError(f"Each payload must be a JSON object: {path}")
+        normalized.append(item)
+    if not normalized:
+        raise ValueError(f"Payloads file is empty: {path}")
+    return normalized
 
 
 def _build_average_speed_payload(upload_payload: dict[str, Any], radius_m: float) -> dict[str, float]:
@@ -315,13 +371,134 @@ def _print_brief_report(report: dict[str, Any]) -> None:
     )
 
 
+def _load_report(path: Path) -> dict[str, Any]:
+    with path.open("r", encoding="utf-8") as file:
+        report = json.load(file)
+    if not isinstance(report, dict):
+        raise ValueError(f"Report must contain a JSON object: {path}")
+    return report
+
+
+def _read_latency_metric(report: dict[str, Any], section: str, metric: str) -> float | None:
+    section_payload = report.get(section)
+    if not isinstance(section_payload, dict):
+        return None
+    aggregate = section_payload.get("aggregate")
+    if not isinstance(aggregate, dict):
+        return None
+    latency = aggregate.get("latency_ms")
+    if not isinstance(latency, dict):
+        return None
+    value = latency.get(metric)
+    if isinstance(value, (int, float)):
+        return float(value)
+    return None
+
+
+def _build_comparison(
+    report_a: dict[str, Any],
+    report_b: dict[str, Any],
+    label_a: str,
+    label_b: str,
+) -> dict[str, Any]:
+    sections_diff: dict[str, Any] = {}
+    for section in ("upload_track", "average_speed"):
+        metrics_diff: dict[str, Any] = {}
+        for metric in ("min", "p50", "p95", "max", "avg"):
+            value_a = _read_latency_metric(report_a, section, metric)
+            value_b = _read_latency_metric(report_b, section, metric)
+            delta_ms: float | None = None
+            delta_pct: float | None = None
+            if value_a is not None and value_b is not None:
+                delta_ms = value_b - value_a
+                if value_a != 0:
+                    delta_pct = (delta_ms / value_a) * 100.0
+            metrics_diff[metric] = {
+                label_a: value_a,
+                label_b: value_b,
+                "delta_ms": delta_ms,
+                "delta_pct": delta_pct,
+            }
+        sections_diff[section] = {"latency_ms": metrics_diff}
+
+    return {
+        "created_at_utc": datetime.now(UTC).isoformat(),
+        "labels": {"report_a": label_a, "report_b": label_b},
+        "report_paths": {
+            "report_a": report_a.get("report_path"),
+            "report_b": report_b.get("report_path"),
+        },
+        "sections": sections_diff,
+    }
+
+
+def _fmt(value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:.2f}"
+
+
+def _comparison_markdown(diff_payload: dict[str, Any]) -> str:
+    label_a = diff_payload["labels"]["report_a"]
+    label_b = diff_payload["labels"]["report_b"]
+    lines = [
+        "# Benchmark time diff",
+        "",
+        f"- {label_a}: {diff_payload['report_paths']['report_a']}",
+        f"- {label_b}: {diff_payload['report_paths']['report_b']}",
+        "",
+    ]
+    for section in ("upload_track", "average_speed"):
+        lines.append(f"## {section}")
+        lines.append("")
+        lines.append("| metric | report_a_ms | report_b_ms | delta_ms | delta_pct |")
+        lines.append("| --- | ---: | ---: | ---: | ---: |")
+        latency_ms = diff_payload["sections"][section]["latency_ms"]
+        for metric in ("min", "p50", "p95", "max", "avg"):
+            details = latency_ms[metric]
+            delta_pct = details["delta_pct"]
+            delta_pct_text = "n/a" if delta_pct is None else f"{delta_pct:.2f}%"
+            lines.append(
+                f"| {metric} | {_fmt(details[label_a])} | {_fmt(details[label_b])} "
+                f"| {_fmt(details['delta_ms'])} | {delta_pct_text} |"
+            )
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
+def compare_reports(
+    *,
+    report_path_a: Path,
+    report_path_b: Path,
+    output_dir: Path,
+    label_a: str,
+    label_b: str,
+) -> dict[str, Any]:
+    report_a = _load_report(report_path_a)
+    report_b = _load_report(report_path_b)
+    comparison = _build_comparison(report_a, report_b, label_a, label_b)
+    run_id = datetime.now(UTC).strftime("diff_%Y%m%dT%H%M%SZ")
+    run_dir = output_dir / run_id
+    diff_json_path = run_dir / "benchmark_diff.json"
+    diff_md_path = run_dir / "benchmark_diff.md"
+    _save_json(diff_json_path, comparison)
+    diff_md_path.parent.mkdir(parents=True, exist_ok=True)
+    diff_md_path.write_text(_comparison_markdown(comparison), encoding="utf-8")
+    comparison["diff_json_path"] = str(diff_json_path)
+    comparison["diff_markdown_path"] = str(diff_md_path)
+    return comparison
+
+
 def run(config: BenchConfig) -> dict[str, Any]:
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = config.output_dir / run_id
     payloads_path = run_dir / "upload_payloads.json"
     report_path = run_dir / "benchmark_report.json"
 
-    payloads = _generate_track_payloads(config)
+    if config.payloads_file is not None:
+        payloads = _load_track_payloads(config.payloads_file)
+    else:
+        payloads = _generate_track_payloads(config)
     _save_json(payloads_path, payloads)
 
     upload_aggregate, upload_raw = _run_upload_benchmark(config, payloads)
@@ -340,6 +517,8 @@ def run(config: BenchConfig) -> dict[str, Any]:
             "start_time": config.start_time,
             "radius_m": config.radius_m,
             "timeout_seconds": config.timeout_seconds,
+            "db_variant": config.db_variant,
+            "payloads_file": str(config.payloads_file) if config.payloads_file is not None else None,
         },
         "upload_track": {
             "aggregate": upload_aggregate,
@@ -358,6 +537,21 @@ def run(config: BenchConfig) -> dict[str, Any]:
 
 def main() -> int:
     args = _parse_args()
+    if args.compare_report_a or args.compare_report_b:
+        if not args.compare_report_a or not args.compare_report_b:
+            raise ValueError("Both --compare-report-a and --compare-report-b must be provided")
+        output_dir = Path(args.output_dir).expanduser().resolve()
+        comparison = compare_reports(
+            report_path_a=Path(args.compare_report_a).expanduser().resolve(),
+            report_path_b=Path(args.compare_report_b).expanduser().resolve(),
+            output_dir=output_dir,
+            label_a=args.compare_label_a,
+            label_b=args.compare_label_b,
+        )
+        print("Benchmark diff complete")
+        print(f"- diff json: {comparison['diff_json_path']}")
+        print(f"- diff markdown: {comparison['diff_markdown_path']}")
+        return 0
     config = _validate_args(args)
     report = run(config)
     _print_brief_report(report)

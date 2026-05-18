@@ -1,51 +1,76 @@
-import os
-import sys
+import asyncio
 import logging
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from .config import settings
+from .kafka import create_track_producer
 from .spline_speed import apply_spline_speeds
 from .storage import TrackEdgeStorage
-
-_BINDINGS_DIR = os.environ.get(
-    "VALHALLA_BINDINGS_DIR",
-    str(Path(__file__).resolve().parent.parent / "build" / "valhalla" / "src" / "bindings" / "python"),
-)
+from .track_processing import create_valhalla_actor
 
 _actor = None
 _storage: TrackEdgeStorage | None = None
-_startup_error: str | None = None
+_producer = None
+_actor_startup_error: str | None = None
+_producer_startup_error: str | None = None
 _LOG = logging.getLogger(__name__)
 
 
-def _get_actor():
-    if _BINDINGS_DIR not in sys.path:
-        sys.path.insert(0, _BINDINGS_DIR)
-    from valhalla import Actor
+def _get_or_create_actor():
+    global _actor, _actor_startup_error
+    if _actor is not None:
+        return _actor
 
-    return Actor(settings.valhalla_config)
+    try:
+        _actor = create_valhalla_actor(settings.valhalla_config, settings.valhalla_bindings_dir)
+        _actor_startup_error = None
+    except Exception as exc:
+        _actor = None
+        _actor_startup_error = f"Valhalla actor init failed: {exc}"
+        _LOG.exception(_actor_startup_error)
+    return _actor
+
+
+async def _start_producer():
+    last_error: Exception | None = None
+    for attempt in range(1, settings.kafka_connect_retries + 1):
+        producer = create_track_producer(settings)
+        try:
+            await producer.start()
+            return producer, None
+        except Exception as exc:
+            last_error = exc
+            _LOG.warning(
+                "Kafka producer start failed (%s/%s): %s",
+                attempt,
+                settings.kafka_connect_retries,
+                exc,
+            )
+            try:
+                await producer.stop()
+            except Exception:
+                _LOG.debug("Kafka producer cleanup after failed start also failed", exc_info=True)
+            await asyncio.sleep(settings.kafka_connect_retry_delay_seconds)
+    return None, f"Kafka producer init failed: {last_error}"
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _actor, _storage, _startup_error
-    try:
-        _actor = _get_actor()
-        _startup_error = None
-    except Exception as exc:
-        _actor = None
-        _startup_error = f"Valhalla actor init failed: {exc}"
-        _LOG.exception(_startup_error)
+    global _actor, _storage, _producer, _actor_startup_error, _producer_startup_error
     _storage = TrackEdgeStorage.from_settings(settings)
+    _producer, _producer_startup_error = await _start_producer()
     yield
+    if _producer is not None:
+        await _producer.stop()
     _actor = None
     _storage = None
-    _startup_error = None
+    _producer = None
+    _actor_startup_error = None
+    _producer_startup_error = None
 
 
 app = FastAPI(title="Traffer", lifespan=lifespan)
@@ -68,12 +93,13 @@ def _to_float(value: Any) -> float | None:
 async def trace_attributes(request: Request) -> Any:
     body = await request.json()
     try:
-        if _actor is None:
+        actor = _get_or_create_actor()
+        if actor is None:
             return JSONResponse(
                 status_code=503,
-                content={"error": _startup_error or "Valhalla actor is unavailable"},
+                content={"error": _actor_startup_error or "Valhalla actor is unavailable"},
             )
-        result = _actor.trace_attributes(body)
+        result = actor.trace_attributes(body)
         return apply_spline_speeds(body, result)
     except RuntimeError as exc:
         msg = str(exc)
@@ -85,23 +111,22 @@ async def trace_attributes(request: Request) -> Any:
 
 @app.post("/upload_track")
 async def upload_track(request: Request) -> Any:
-    body = await request.json()
     try:
-        if _actor is None:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(status_code=400, content={"error": "Request body must be a JSON object"})
+        if _producer is None:
             return JSONResponse(
                 status_code=503,
-                content={"error": _startup_error or "Valhalla actor is unavailable"},
+                content={"error": _producer_startup_error or "Kafka producer is unavailable"},
             )
-        if _storage is None:
-            raise RuntimeError("Storage is not initialized")
-        result = _actor.trace_attributes(body)
-        enriched = apply_spline_speeds(body, result)
-        inserted_rows, skipped_rows = _storage.upsert_trace_attributes(enriched)
+        await _producer.send_and_wait(settings.kafka_tracks_topic, body)
         return {
-            "status": "ok",
-            "inserted_rows": inserted_rows,
-            "skipped_rows": skipped_rows,
+            "status": "queued",
+            "topic": settings.kafka_tracks_topic,
         }
+    except ValueError:
+        return JSONResponse(status_code=400, content={"error": "Request body must be valid JSON"})
     except RuntimeError as exc:
         msg = str(exc)
         status = 400 if any(

@@ -1,22 +1,73 @@
+x-app-build: &app-build
+  context: .
+  dockerfile: Dockerfile
+
+x-app-environment: &app-environment
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: 5432
+  POSTGRES_DB: traffer
+  POSTGRES_USER: traffer
+  POSTGRES_PASSWORD: traffer
+  TRACK_EDGES_UPSERT_TABLE: ${TRACK_EDGES_UPSERT_TABLE:-track_edges}
+  TRACK_EDGES_STATS_TABLE: ${TRACK_EDGES_STATS_TABLE:-track_edges}
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_TRACKS_TOPIC: tracks
+  KAFKA_CONSUMER_GROUP: traffer-track-worker
+  KAFKA_CONNECT_RETRIES: 30
+  KAFKA_CONNECT_RETRY_DELAY_SECONDS: 1
+
 services:
   api:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    build: *app-build
     environment:
+      <<: *app-environment
       HOST: 0.0.0.0
       PORT: 8002
-      VALHALLA_CONFIG: /app/valhalla.json
-      VALHALLA_BINDINGS_DIR: /opt/valhalla-build/valhalla/src/bindings/python
-      POSTGRES_HOST: postgres
-      POSTGRES_PORT: 5432
-      POSTGRES_DB: traffer
-      POSTGRES_USER: traffer
-      POSTGRES_PASSWORD: traffer
     depends_on:
       - postgres
+      - kafka
     ports:
       - "8002:8002"
+
+  worker:
+    build: *app-build
+    command: ["python3", "-m", "app.worker"]
+    environment:
+      <<: *app-environment
+      VALHALLA_CONFIG: /app/valhalla.json
+      VALHALLA_BINDINGS_DIR: /opt/valhalla-build/valhalla/src/bindings/python
+      WORKER_RETRY_DELAY_SECONDS: 5
+    depends_on:
+      - postgres
+      - kafka
+
+  kafka:
+    image: apache/kafka:3.7.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    ports:
+      - "9094:9094"
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      - kafka
+    ports:
+      - "8080:8080"
 
   postgres:
     image: postgis/postgis:16-3.4

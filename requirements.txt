@@ -2,3 +2,4 @@ fastapi
 uvicorn[standard]
 scipy
 psycopg[binary]
+aiokafka

@@ -118,12 +118,18 @@ def _extract_rows(trace_response: Any) -> tuple[list[EdgeRow], int]:
 
 
 class TrackEdgeStorage:
-    def __init__(self, dsn: str):
+    def __init__(self, dsn: str, upsert_table: str, stats_table: str):
         self._dsn = dsn
+        self._upsert_table = upsert_table
+        self._stats_table = stats_table
 
     @classmethod
     def from_settings(cls, settings: Any) -> "TrackEdgeStorage":
-        return cls(settings.postgres_dsn)
+        return cls(
+            settings.postgres_dsn,
+            settings.postgres_upsert_table,
+            settings.postgres_stats_table,
+        )
 
     def upsert_trace_attributes(self, trace_response: Any) -> tuple[int, int]:
         import psycopg
@@ -132,8 +138,8 @@ class TrackEdgeStorage:
         if not rows:
             return 0, skipped
 
-        query = """
-            INSERT INTO track_edges (edge_id, geom, speed_kmh, speed_limit_kmh)
+        query = f"""
+            INSERT INTO {self._upsert_table} (edge_id, geom, speed_kmh, speed_limit_kmh)
             VALUES (%s, ST_GeomFromText(%s, 4326), %s, %s)
             ON CONFLICT (edge_id)
             DO UPDATE SET
@@ -157,7 +163,7 @@ class TrackEdgeStorage:
     def get_area_speed_stats(self, lat: float, lon: float, radius_m: float) -> dict[str, float | int | None]:
         import psycopg
 
-        query = """
+        query = f"""
             WITH center AS (
                 SELECT
                     ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography AS center_geog,
@@ -166,14 +172,14 @@ class TrackEdgeStorage:
             edge_overlaps AS (
                 SELECT
                     te.speed_kmh,
-                    LEAST(GREATEST(1 - (te.speed_kmh / te.speed_limit_kmh), 0), 1) AS congestion_ratio,
+                    LEAST(GREATEST(1 - (te.speed_kmh / NULLIF(te.speed_limit_kmh, 0)), 0), 1) AS congestion_ratio,
                     ST_Length(
                         ST_Intersection(
                             ST_Transform(te.geom, 3857),
                             ST_Buffer(c.center_geom_3857, %s)
                         )
                     ) AS overlap_m
-                FROM track_edges AS te
+                FROM {self._stats_table} AS te
                 CROSS JOIN center AS c
                 WHERE ST_DWithin(te.geog, c.center_geog, %s)
             )
